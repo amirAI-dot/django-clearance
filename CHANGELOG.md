@@ -21,25 +21,27 @@ before 1.0.
   that changes them, and accepts one sent back unchanged. **Changed:** a
   serializer or form of the user model that wrote `groups` or
   `user_permissions` no longer does; give access with `AccessService`.
-* **A status value is asked of the row as it is saved.** Creating a row
-  asked whether the person may set its status of no row at all, so the
-  action's scope was never judged: an applicant created their own loan
-  already approved, and somebody approving "the loans of others" approved
-  their own by taking it over and approving in one edit. Now the value is
-  asked once the row is saved, from where it stood before - in DRF, in
-  Django's views, and in the admin site, inlines too. A view that saves by
-  hand passes `before=clearance.actions.stored_values(user, row)` to
+* **A status value is asked of the row as it is saved.** Creating a row asked
+  whether the person may set its status of no row at all, so the action's
+  scope and the policy's rules about the row were never judged: somebody
+  created a record of their own already approved, past a rule that nobody
+  approves their own, and somebody approving only the records of others
+  approved one of their own by taking a record over and approving it in one
+  edit. Now the value is asked once the row is saved, from where it stood
+  before - in DRF, in Django's views, and in the admin site, inlines too. A
+  view that saves by hand passes
+  `before=clearance.actions.stored_values(user, row)` to
   `require_within_scope`.
 * **A scope of the person's own reaches no further for whoever is given it.**
-  "Their region" was handed on by name: a manager of the south holding it
-  gave it to an account of the north - one whose region they had just
-  changed - and read the north's loans through it. Now granting, giving a
-  bundle, changing a bundle somebody holds, restoring, giving a role a
-  bundle, assigning a role, and making a role read from a field ask, for
-  each person it reaches, whether it reaches a row the giver does not, and
-  refuse it with `scope_reaches_further`. **Changed:** a manager holding
-  `own` no longer gives `own` to somebody it reaches rows of theirs for -
-  hold it in `all` to.
+  "Their unit" - their branch, department or team - was handed on by name: a
+  manager of one unit holding it gave it to an account of another unit - one
+  whose unit they had just changed - and read that unit's records through it.
+  Now granting, giving a bundle, changing a bundle somebody holds, restoring,
+  giving a role a bundle, assigning a role, and making a role read from a
+  field ask, for each person it reaches, whether it reaches a row the giver
+  does not, and refuse it with `scope_reaches_further`. **Changed:** a manager
+  holding `own` no longer gives `own` to somebody it reaches rows of theirs
+  for - hold it in `all` to.
 
 * **The example shop speaks Persian** - its menu, its orders, their fields and
   statuses, and its scopes - so the documentation's Persian pictures are

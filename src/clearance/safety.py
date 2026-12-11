@@ -130,8 +130,8 @@ class SafetyRules:
         would reach for each of them.
 
         A scope held by name is the same rows only when it reaches the same for
-        anybody. "Their region", handed by somebody of the south to somebody of
-        the north, reaches the north: a region its giver never reached. So it
+        anybody. "Their branch", handed by somebody of one branch to somebody
+        of another, reaches the other branch: rows its giver never reached. So it
         is asked of every person it is handed to - one query each - and refused
         unless the rows it reaches for them are rows it reaches for the actor.
         """
