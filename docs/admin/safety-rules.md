@@ -10,7 +10,7 @@ a message saying which rule.
 | a change to your own access - your bundles, grants, what was taken from you, your roles, a bundle you hold, or one you start with by your role | somebody else who manages access does it, or the superuser |
 | giving a permission you do not hold - in a bundle, by giving a bundle, or one by one | or anybody could give themselves anything through a colleague |
 | giving it with a wider scope than you hold it with, unless you hold it with *all* | the same, row by row |
-| giving a scope of the person's own - *their region*, *their own* - to somebody it reaches rows for that it does not reach for you | *their region* is another region for somebody of another |
+| giving a scope of the person's own - *their unit*, *their own* - to somebody it reaches rows for that it does not reach for you | *their unit* is another unit for somebody of another |
 | a change after which nobody but the superuser could manage access | the platform would be left with nobody to run it |
 | changing the rows of a rule scope your own grants are in, or without every permission granted in it | it widens your own access, or a colleague's |
 | unprotecting a field you do not hold both permissions of | it gives you a field you were never given |

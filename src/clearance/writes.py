@@ -29,8 +29,8 @@ So every door asks, once the row is saved and inside the same transaction::
 A row outside the scope the action was given in is refused, and the
 transaction it was written in is undone. So is a status value the person
 was not allowed to set on the row as it is saved: asked before it exists, an
-action is asked of no row, and its scope - "the loans of others" - could not
-be judged. Editing, pass what the row held before - ``before=stored_values(
+action is asked of no row, and its scope - "the records of others" - could
+not be judged. Editing, pass what the row held before - ``before=stored_values(
 user, row)``, read before saving - so the action is asked from there. The
 library's views, serializers and admin pages ask by themselves; a view of
 the project's own that saves by hand asks as above.
