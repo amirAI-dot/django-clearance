@@ -2,11 +2,13 @@
 
 [فارسی](CHANGELOG.fa.md)
 
-## Unreleased
+## 0.3.0 - the second security review
 
 Found by a security review of 0.2.1: three ways round the safety rules, each
-closed at every door. Two change what 0.2.1 did in ways a project may notice -
-marked **Changed**.
+closed at every door. Every earlier release has them - upgrade. Two change
+what 0.2.1 did in ways a project may notice - each is marked **Changed** - so
+it is released as 0.3.0, not as a patch. Still alpha: the API may change
+before 1.0.
 
 * **Nobody's access is written through their account** - in DRF, in Django's
   forms, or in the admin site. Somebody who could change users could make
