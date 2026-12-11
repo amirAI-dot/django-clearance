@@ -24,6 +24,7 @@ signal is sent.
 from collections.abc import Mapping
 from typing import Any
 
+from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
@@ -108,7 +109,10 @@ class AccessService:
             assert grants is not None
             self.rules.require_not_held(bundle)
             found = self._resolve(grants)
-            self.rules.require_holds({p: s for p, s in grants.items() if before.get(p, ...) != s})
+            self.rules.require_holds(
+                {p: s for p, s in grants.items() if before.get(p, ...) != s},
+                self._holders(bundle),
+            )
 
         with transaction.atomic(), self.rules.keeping_somebody_managing():
             if renamed:
@@ -151,7 +155,7 @@ class AccessService:
         """
         self.rules.require_may('edit')
         self.rules.require_not_own(person)
-        self.rules.require_holds(self.bundle_grants(bundle))
+        self.rules.require_holds(self.bundle_grants(bundle), [person])
 
         if person.groups.filter(pk=bundle.pk).exists():
             return
@@ -178,6 +182,15 @@ class AccessService:
         forget_grants(person)
         self._announce(signals.bundle_taken, person=person, bundle=bundle)
 
+    @staticmethod
+    def _holders(bundle: Group) -> Any:
+        """Everybody holding ``bundle``: given it, or starting with it by what they are."""
+        holders: Any = bundle.user_set
+        starting = limits().people_starting_with(Group.objects.filter(pk=bundle.pk))
+        return get_user_model().objects.filter(
+            Q(pk__in=holders.values('pk')) | Q(pk__in=starting.values('pk'))
+        )
+
     def bundle_grants(self, bundle: Group) -> dict[str, Scope]:
         """What ``bundle`` holds: ``{permission: scope}``."""
         scopes = dict(ScopeGrant.objects.filter(group=bundle).values_list('permission_id', 'scope'))
@@ -199,7 +212,7 @@ class AccessService:
         self.rules.require_may('edit')
         self.rules.require_not_own(person)
         (found,) = self._resolve({permission: scope}).values()
-        self.rules.require_holds({permission: scope})
+        self.rules.require_holds({permission: scope}, [person])
 
         with transaction.atomic():
             restored = PermissionRevocation.objects.filter(user=person, permission=found).delete()[
@@ -266,7 +279,7 @@ class AccessService:
             return
 
         for scope in self._scopes_bundles_give(person, found):
-            self.rules.require_holds({permission: scope})
+            self.rules.require_holds({permission: scope}, [person])
 
         PermissionRevocation.objects.filter(user=person, permission=found).delete()
         forget_grants(person)

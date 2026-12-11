@@ -63,9 +63,11 @@ class RoleService:
         bundles: Iterable[Group] = (),
     ) -> Role:
         """
-        A new role. Nobody has it yet, so making it changes nobody's access;
-        but a ceiling other than "nothing" - ``None`` is none at all - is a
-        ceiling set, and needs ``role_ceiling_edit``.
+        A new role. Nobody is given it yet, so making it changes nobody's
+        access - but a role read from a field of the user model is held at once
+        by whoever has its code there, and its starting bundles are checked
+        against them. A ceiling other than "nothing" - ``None`` is none at all -
+        is a ceiling set, and needs ``role_ceiling_edit``.
         """
         self.rules.require_may('create')
         wanted: Ceiling = None if ceiling is None else frozenset(ceiling)
@@ -83,6 +85,14 @@ class RoleService:
 
         with transaction.atomic():
             role = Role.objects.create(code=code, name=name, limited=wanted is not None)
+
+            # A role read from a field may have holders the moment it exists.
+            if bundles:
+                holders = resolver().holders(Role.objects.filter(pk=role.pk))
+
+                for bundle in bundles:
+                    self.rules.require_holds(self._grants_of(bundle), holders)
+
             RoleCeiling.objects.bulk_create(
                 RoleCeiling(role=role, permission=permission) for permission in found
             )
@@ -172,7 +182,9 @@ class RoleService:
         self.rules.require_may('edit')
         self.rules.require_not_declared('role', role.code)
         self._require_not_own_role(role)
-        self.rules.require_holds(self._grants_of(bundle))
+        self.rules.require_holds(
+            self._grants_of(bundle), resolver().holders(Role.objects.filter(pk=role.pk))
+        )
 
         _, created = RoleBundle.objects.get_or_create(role=role, group=bundle)
 
@@ -204,7 +216,7 @@ class RoleService:
         self._require_assigning()
 
         for bundle in role.bundles.select_related('group'):
-            self.rules.require_holds(self._grants_of(bundle.group))
+            self.rules.require_holds(self._grants_of(bundle.group), [person])
 
         if self._widens_ceiling(person, role):
             self.rules.require_may('ceiling')

@@ -204,6 +204,63 @@ def writable_values(
     already - keeping it is no change - and the values of every action
     claiming them that they are allowed, from where the row stands.
     """
+    saved = obj if obj is not None and obj.pk is not None else None
+    current = getattr(saved, field) if saved is not None else _default(model, field)
+    return _writable(user, model, field, current, saved)
+
+
+def stored_values(user: User, obj: Model) -> dict[str, Any] | None:
+    """
+    What the fields a status action writes hold for ``obj`` as stored now -
+    read before a write, so what the write sets is asked about from where the
+    row stood. ``None`` for a row that is not stored yet.
+    """
+    if obj.pk is None:
+        return None
+
+    fields = sorted(status_actions_of(user).fields(type(obj)))
+
+    if not fields:
+        return {}
+
+    found: dict[str, Any] | None = type(obj)._base_manager.filter(pk=obj.pk).values(*fields).first()
+    return found
+
+
+def refused_values(user: User, obj: Model, before: Mapping[str, Any] | None = None) -> list[str]:
+    """
+    The fields of ``obj`` - a row just written, and saved - holding a value a
+    status action claims that ``user`` was not allowed to write to it: from
+    ``before``, what ``stored_values`` read before the write, or from the
+    field's default for a row just made.
+
+    Before the write, the values a person may set are asked about the row as
+    it stood - or, for a new one, about no row at all. A write that changes
+    what a hook looks at - the row's owner, the field its scope reads - with
+    the value would be judged by the row it no longer is. So the row is asked
+    about once more as it is saved: the action's scope, and a hook such as
+    "never one's own", answer for the row as it now stands.
+    """
+    model = type(obj)
+    refused = []
+
+    for field in sorted(status_actions_of(user).fields(model)):
+        start = before[field] if before is not None and field in before else _default(model, field)
+        value = getattr(obj, field)
+
+        if value != start and value not in _writable(user, model, field, start, obj):
+            refused.append(field)
+
+    return refused
+
+
+def _writable(
+    user: User, model: type[Model], field: str, current: object, subject: Model | None
+) -> frozenset[Any]:
+    """
+    The values of ``field`` ``user`` may write to a row holding ``current`` -
+    each action that claims one asked about ``subject``, or about no row.
+    """
     every = values_of(model, field)
 
     if every is None:
@@ -217,14 +274,12 @@ def writable_values(
     if not transitions or (getattr(user, 'is_superuser', False) and user.is_active):
         return every
 
-    saved = obj if obj is not None and obj.pk is not None else None
-    current = getattr(saved, field) if saved is not None else _default(model, field)
     policy = registry.policy_for(model)
     claimed = frozenset().union(*(found.to for found in transitions))
     allowed = {
         code
         for code in dict.fromkeys(found.code for found in transitions)
-        if policy.allows(user, code, saved)
+        if policy.allows(user, code, subject)
     }
     given = frozenset().union(
         *(found.to for found in transitions if found.code in allowed and found.starts_from(current))

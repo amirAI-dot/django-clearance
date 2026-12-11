@@ -50,8 +50,9 @@ class RoleResolver(ABC):
     def fields(self) -> frozenset[str]:
         """
         The fields of the user model this resolver reads roles from - none,
-        unless it says so. The admin site keeps them for the superuser: whoever
-        writes one gives a role, round every rule about giving one.
+        unless it says so. Every door - the admin site, forms, the API - keeps
+        them for the superuser: whoever writes one gives a role, round every
+        rule about giving one.
         """
         return frozenset()
 

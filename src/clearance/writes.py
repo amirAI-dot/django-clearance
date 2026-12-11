@@ -6,8 +6,12 @@ What a person may not write, out of the values they sent.
 
 A protected field they may not write is refused whatever its value; a value a
 status action claims is refused to whoever is not allowed the action, from
-where the row stands. Keys that are not fields of the model are left alone -
-they are the serializer's or the form's to judge.
+where the row stands. On the user model, the fields that make up somebody's
+access - their bundles and permissions, the superuser's flag, the fields a
+role is read from - are refused too: they change through ``AccessService``,
+under its safety rules, never by writing the account. Keys that are not
+fields of the model are left alone - they are the serializer's or the
+form's to judge.
 
 Every door that takes values from outside asks this - the API's permission
 class and its serializers - so a value is refused the same way whichever
@@ -23,9 +27,13 @@ So every door asks, once the row is saved and inside the same transaction::
         require_within_scope(request.user, 'create', payment)
 
 A row outside the scope the action was given in is refused, and the
-transaction it was written in is undone. The library's views, serializers
-and admin pages ask by themselves; a view of the project's own that saves by
-hand asks as above.
+transaction it was written in is undone. So is a status value the person
+was not allowed to set on the row as it is saved: asked before it exists, an
+action is asked of no row, and its scope - "the loans of others" - could not
+be judged. Editing, pass what the row held before - ``before=stored_values(
+user, row)``, read before saving - so the action is asked from there. The
+library's views, serializers and admin pages ask by themselves; a view of
+the project's own that saves by hand asks as above.
 """
 
 from collections.abc import Iterable, Mapping
@@ -37,14 +45,19 @@ from django.db.models import Model
 from django.db.models.deletion import Collector
 from django.utils.translation import gettext_lazy as _
 
-from clearance.actions import clean_value, status_actions_of, writable_values
+from clearance.actions import (
+    clean_value,
+    refused_values,
+    status_actions_of,
+    writable_values,
+)
 from clearance.conf import clearance_settings
 from clearance.fields import writable_fields
 from clearance.permissions import DeclaredPermissions
 from clearance.protocols import User
 from clearance.querysets import ScopedQuerySet, visible
 from clearance.registry import registry
-from clearance.safety import is_own_account, own_fields
+from clearance.safety import access_fields, is_own_account, own_fields
 
 #: The actions that only look: a write made by a view of one is an edit.
 _READS = frozenset({'view', 'list'})
@@ -68,11 +81,13 @@ def refused_writes(
     writable = writable_fields(user, model)
     status_fields = status_actions_of(user).fields(model)
     refused: dict[str, str] = {}
-    # On their own account, a field a rule scope reads as the person's is their access.
+    # On their own account, a field a rule scope reads as the person's is their access;
+    # on anybody's, their bundles, their permissions, the superuser's flag and their role.
     own = own_fields(user) if is_own_account(user, obj) else frozenset()
+    locked = own | access_fields(user, model)
 
     for name, value in sent.items():
-        if (name in own and _changes(obj, name, value)) or name not in writable:
+        if (name in locked and _changes(model, obj, name, value)) or name not in writable:
             refused[name] = str(_('You may not write %(field)s.') % {'field': name})
         elif name in status_fields:
             cleaned = clean_value(model, name, value)
@@ -85,29 +100,71 @@ def refused_writes(
     return refused
 
 
-def _changes(obj: Any, name: str, value: object) -> bool:
-    """Whether ``value`` is other than ``obj`` holds in ``name``: sent back, it is no change."""
-    field = obj._meta.get_field(name)
-    sent = getattr(value, 'pk', value)
+def _changes(model: type[Model], obj: Model | None, name: str, value: object) -> bool:
+    """
+    Whether ``value`` is other than ``obj`` holds in ``name`` - or, for a row
+    not saved yet, other than the field's default: sent back, it is no change.
+    A many-to-many field is compared as the set of rows it holds.
+    """
+    field: Any = model._meta.get_field(name)
+    saved = obj if obj is not None and obj.pk is not None else None
 
     try:
-        sent = field.target_field.to_python(sent) if field.is_relation else field.to_python(sent)
+        if field.many_to_many:
+            sent = {
+                field.target_field.to_python(getattr(item, 'pk', item)) for item in _many(value)
+            }
+            held = set(getattr(saved, name).values_list('pk', flat=True)) if saved else set()
+            return sent != held
+
+        one = getattr(value, 'pk', value)
+        one = field.target_field.to_python(one) if field.is_relation else field.to_python(one)
     except (ValidationError, TypeError, ValueError):
         return True  # not a value of the field at all: not what it holds
 
-    return bool(sent != getattr(obj, field.attname))
+    return bool(one != (getattr(saved, field.attname) if saved else field.get_default()))
 
 
-def require_within_scope(user: User, action: str, obj: Model) -> None:
+def _many(value: object) -> Iterable[object]:
+    """The values sent for a many-to-many field: a list of them, one alone, or none."""
+    if value is None:
+        return ()
+    if isinstance(value, str | bytes) or not isinstance(value, Iterable):
+        return (value,)
+    return value
+
+
+def require_within_scope(
+    user: User, action: str, obj: Model, *, before: Mapping[str, Any] | None = None
+) -> None:
     """
     ``PermissionDenied`` unless ``obj``, as it is saved now, is among the rows
-    ``user`` reaches for ``action``.
+    ``user`` reaches for ``action`` - and holds no value a status action
+    claims that ``user`` may not write to it.
 
     Asked after the row is written and inside the transaction that wrote it,
     so the refusal undoes the write: a row made outside the scope ``create``
     was given in, or edited out of the scope ``edit`` was.
+
+    The values are asked about the row as it now stands, which only now there
+    is: an order made already *approved* by somebody who may approve orders,
+    but never their own - or made their own and approved in one edit - is
+    refused here. A row just made (``create``) is asked from the fields'
+    defaults; an edited one from ``before``, what
+    ``clearance.actions.stored_values`` read before the write, and not at all
+    without it::
+
+        before = stored_values(request.user, order)
+        with transaction.atomic():
+            form.save()
+            require_within_scope(request.user, 'edit', order, before=before)
     """
     if not registry.policy_for(type(obj)).within_scope(user, action, obj):
+        raise PermissionDenied
+
+    if (action == 'create' or before is not None) and refused_values(
+        user, obj, None if action == 'create' else before
+    ):
         raise PermissionDenied
 
 

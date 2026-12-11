@@ -10,7 +10,10 @@ A Django form that shows a person only the fields - and the values - they may.
 
 A protected field the person may not read is **left out** of the form; one
 they may read but not write is shown **disabled**, so Django keeps the
-value the row already holds whatever the browser sends. A field a status
+value the row already holds whatever the browser sends. On the user model,
+somebody's access - their bundles, their permissions, the superuser's flag,
+their role - is disabled the same way: it is changed through
+``AccessService``, and the flag and the role by the superuser. A field a status
 action writes **offers only the values they may write** - ``approved`` only
 to whoever may approve - and a value sent past that is refused, naming the
 field. Everything else is left as the form declared it.
@@ -29,7 +32,7 @@ from django.utils.translation import gettext_lazy as _
 from clearance.actions import status_actions_of, writable_values
 from clearance.fields import protection_of, readable_fields, writable_fields
 from clearance.protocols import User
-from clearance.safety import is_own_account, own_fields
+from clearance.safety import access_fields, is_own_account, own_fields
 
 
 class ProtectedFieldsFormMixin:
@@ -61,6 +64,10 @@ class ProtectedFieldsFormMixin:
             # A field a rule scope reads as the person's is, on their own account, their access.
             for name in own_fields(user) & set(self.fields):
                 self.fields[name].disabled = True
+
+        # On the user model, anybody's bundles, permissions, superuser's flag and role.
+        for name in access_fields(user, model) & set(self.fields):
+            self.fields[name].disabled = True
 
         #: The values each field a status action writes may be set to, by this person.
         self.writable_values: dict[str, frozenset[Any]] = {

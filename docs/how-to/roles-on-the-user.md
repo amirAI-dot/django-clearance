@@ -24,9 +24,12 @@ still made in the admin site or the `ACCESS` file.
 
 ## Who writes the column
 
-Writing `role` is giving a role. So in the admin site only the superuser
-writes it. A project's own form or API that writes it should be as strict:
-whoever writes it gives the role, round every rule about giving one.
+Writing `role` is giving a role. So only the superuser writes it - in the
+admin site, a form with `ProtectedFieldsFormMixin`, and a serializer with
+`ProtectedFieldsSerializerMixin`, which refuses anybody else's change to it.
+A form or API of the project's own that writes the user model without them
+asks `clearance.writes.refused_writes` first: whoever writes the column
+gives the role, round every rule about giving one.
 
 ## In a policy
 

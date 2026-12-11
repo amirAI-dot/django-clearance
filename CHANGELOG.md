@@ -4,6 +4,41 @@
 
 ## Unreleased
 
+Found by a security review of 0.2.1: three ways round the safety rules, each
+closed at every door. Two change what 0.2.1 did in ways a project may notice -
+marked **Changed**.
+
+* **Nobody's access is written through their account** - in DRF, in Django's
+  forms, or in the admin site. Somebody who could change users could make
+  themselves, or anybody, a superuser through the API, and add any bundle
+  or permission to their own account: only the admin site locked those
+  fields. Now every door refuses `groups` and `user_permissions` - the
+  superuser's too, so a change goes through `AccessService` and is signalled -
+  and the superuser's flag and the fields roles are read from to everybody
+  but the superuser. A form shows them disabled; an API refuses a value
+  that changes them, and accepts one sent back unchanged. **Changed:** a
+  serializer or form of the user model that wrote `groups` or
+  `user_permissions` no longer does; give access with `AccessService`.
+* **A status value is asked of the row as it is saved.** Creating a row
+  asked whether the person may set its status of no row at all, so the
+  action's scope was never judged: an applicant created their own loan
+  already approved, and somebody approving "the loans of others" approved
+  their own by taking it over and approving in one edit. Now the value is
+  asked once the row is saved, from where it stood before - in DRF, in
+  Django's views, and in the admin site, inlines too. A view that saves by
+  hand passes `before=clearance.actions.stored_values(user, row)` to
+  `require_within_scope`.
+* **A scope of the person's own reaches no further for whoever is given it.**
+  "Their region" was handed on by name: a manager of the south holding it
+  gave it to an account of the north - one whose region they had just
+  changed - and read the north's loans through it. Now granting, giving a
+  bundle, changing a bundle somebody holds, restoring, giving a role a
+  bundle, assigning a role, and making a role read from a field ask, for
+  each person it reaches, whether it reaches a row the giver does not, and
+  refuse it with `scope_reaches_further`. **Changed:** a manager holding
+  `own` no longer gives `own` to somebody it reaches rows of theirs for -
+  hold it in `all` to.
+
 * **The example shop speaks Persian** - its menu, its orders, their fields and
   statuses, and its scopes - so the documentation's Persian pictures are
   Persian throughout. `nox -s messages` holds its catalogue too.

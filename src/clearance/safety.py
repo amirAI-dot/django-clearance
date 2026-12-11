@@ -12,7 +12,9 @@ closing a way round the others:
   it has nothing to hand on.
 * **Never a wider scope than yours.** Handing on ``order_edit`` in ``all``
   while holding it only in ``branch`` would widen it - unless you hold it in
-  ``all`` yourself.
+  ``all`` yourself. And a scope of the person's own - "their branch" - is
+  another branch for somebody of another: handed to them, it reaches only
+  rows it reaches for you, or it is refused.
 * **Never nobody left to manage.** A change after which no working account
   but the superuser holds ``permission_edit`` is refused.
 
@@ -20,9 +22,9 @@ The superuser, and the system acting with no person behind it, are bound by
 the last rule only.
 """
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from typing import Any, cast
+from typing import Any, Final, cast
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
@@ -35,7 +37,7 @@ from clearance.grants import KEPT_PREFIX, Scope, grants_given, grants_of, groups
 from clearance.limits import limits
 from clearance.models import Declared, PermissionRevocation
 from clearance.protocols import User
-from clearance.querysets import EVERY_ROW
+from clearance.querysets import EVERY_ROW, rows_in_scopes
 
 #: The permissions to manage access, by what they let a person do.
 MANAGE: Mapping[str, str] = {
@@ -121,23 +123,59 @@ class SafetyRules:
         if given or limits().starting_bundles(self.actor).filter(pk=bundle.pk).exists():
             raise AccessRefused('own_bundle', _('Nobody changes a bundle they hold themselves.'))
 
-    def require_holds(self, grants: Mapping[str, Scope]) -> None:
-        """The actor holds every permission in ``grants``, each with that scope or ``all``."""
+    def require_holds(self, grants: Mapping[str, Scope], people: Iterable[Any] = ()) -> None:
+        """
+        The actor holds every permission in ``grants``, each with that scope or
+        ``all`` - and, handing them to ``people``, reaches every row each scope
+        would reach for each of them.
+
+        A scope held by name is the same rows only when it reaches the same for
+        anybody. "Their region", handed by somebody of the south to somebody of
+        the north, reaches the north: a region its giver never reached. So it
+        is asked of every person it is handed to - one query each - and refused
+        unless the rows it reaches for them are rows it reaches for the actor.
+        """
         if self.unbound:
             return
 
         assert self.actor is not None
         held = grants_of(self.actor)
-        missing, wider = [], []
+        missing, wider, further = [], [], []
         no_scope = _('no scope')
+        receivers: list[Any] | None = None
+        same: _SameRows | None = None
 
         for permission, scope in sorted(grants.items()):
             scopes = held.scopes(permission)
 
             if scopes is None:
                 missing.append(permission)
-            elif EVERY_ROW not in scopes and scope not in scopes:
+                continue
+
+            if EVERY_ROW in scopes:
+                continue
+
+            if scope not in scopes:
                 wider.append(f'{permission} ({scope or no_scope})')
+                continue
+
+            # The same scope by name: the same rows only if it reaches the same for anybody.
+            receivers = list(people) if receivers is None else receivers
+            same = (same or _SameRows()) if receivers else None
+
+            if same is None or same.for_anybody(permission, scope):
+                continue
+
+            model = same.models[permission]
+            assert model is not None  # a scope of no model reaches the same for anybody
+            rows = model._default_manager.all()
+            mine = rows_in_scopes(rows, scopes, self.actor).values('pk')
+
+            if any(
+                rows_in_scopes(rows, (scope,), person).exclude(pk__in=mine).exists()
+                for person in receivers
+            ):
+                further.append(f'{permission} ({scope or no_scope})')
 
         if missing:
             raise AccessRefused(
@@ -154,6 +192,16 @@ class SafetyRules:
                     '%(permissions)s.'
                 )
                 % {'permissions': ', '.join(wider)},
+            )
+
+        if further:
+            raise AccessRefused(
+                'scope_reaches_further',
+                _(
+                    'You cannot give a permission with a scope that reaches rows for them '
+                    'you do not reach yourself: %(permissions)s.'
+                )
+                % {'permissions': ', '.join(further)},
             )
 
     @contextmanager
@@ -311,6 +359,33 @@ def own_fields(user: object) -> frozenset[str]:
         setattr(user, _OWN_FIELDS, kept)
 
     return kept
+
+
+#: What a person's access is made of, on the user model: changed through ``AccessService`` only.
+ACCESS_FIELDS: Final = ('groups', 'user_permissions')
+
+
+def access_fields(user: object, model: type[Any]) -> frozenset[str]:
+    """
+    The fields of ``model`` that are somebody's access rather than something
+    about them - none, unless ``model`` is the user model.
+
+    The bundles and permissions given are changed through ``AccessService``
+    only, under the safety rules, by everybody: written as a field they would
+    pass round every one of those rules. The superuser's flag, and the fields
+    roles are read from, are written by the superuser alone: whoever writes
+    one gives a person everything, or a role. Every door asks this - the
+    admin site, the API, a form - so none is the way round the others.
+    """
+    if not (isinstance(model, type) and issubclass(model, get_user_model())):
+        return frozenset()
+
+    names = {*ACCESS_FIELDS}
+
+    if not (getattr(user, 'is_superuser', False) and getattr(user, 'is_active', False)):
+        names |= {'is_superuser', *limits().person_fields()}
+
+    return frozenset(names) & {field.name for field in model._meta.get_fields()}
 
 
 def is_own_account(user: object, obj: object) -> bool:

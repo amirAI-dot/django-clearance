@@ -48,9 +48,11 @@ from django.db import transaction
 from django.db.models import Model, Q
 from rest_framework import serializers
 
+from clearance.actions import stored_values
 from clearance.fields import protection_of, readable_fields, writable_fields
 from clearance.protocols import User
 from clearance.querysets import visible
+from clearance.safety import access_fields
 from clearance.writes import refused_writes, require_within_scope, write_action
 
 
@@ -90,9 +92,15 @@ class ProtectedFieldsSerializerMixin:
         model, user = self.protected_model, self.protected_for
         protected = protection_of(user).fields(model)
 
+        locked = access_fields(user, model)
+
         for name, field in fields.items():
             _protect_nested(field)
             self._offer_reachable_rows(name, field)
+
+            if (field.source or name) in locked:
+                # Somebody's access: shown, never written here - a value sent is refused.
+                field.read_only, field.required = True, False
 
         if not protected:
             return fields
@@ -179,18 +187,25 @@ class ProtectedFieldsSerializerMixin:
         return made
 
     def update(self, instance: Any, validated_data: Any) -> Any:
-        """The row changed, refused and undone when it is moved out of the rows reached."""
+        """
+        The row changed, refused and undone when it is moved out of the rows
+        reached - or given a value of a status action it may not take now.
+        """
+        before = stored_values(self.protected_for, instance)
+
         with transaction.atomic():
             saved = super().update(instance, validated_data)  # type: ignore[misc]
-            self._require_written_within_scope(saved, creating=False)
+            self._require_written_within_scope(saved, creating=False, before=before)
 
         return saved
 
-    def _require_written_within_scope(self, saved: Model, *, creating: bool) -> None:
+    def _require_written_within_scope(
+        self, saved: Model, *, creating: bool, before: Mapping[str, Any] | None = None
+    ) -> None:
         # Asked in create and update, not save: a list sent at once is saved by
         # its ListSerializer, which calls them for each row and never this save.
         action = write_action(self.context.get('view'), creating=creating)
-        require_within_scope(self.protected_for, action, saved)
+        require_within_scope(self.protected_for, action, saved, before=before)
 
     @classmethod
     def many_init(cls, *args: Any, **kwargs: Any) -> Any:
