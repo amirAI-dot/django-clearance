@@ -42,27 +42,25 @@ from functools import cache, partial, wraps
 from typing import Any
 
 from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Model, Q, QuerySet
 from django.forms.models import modelformset_factory
 from django.http import HttpRequest
 
+from clearance.actions import refused_values, stored_values
 from clearance.fields import path_readable, protection_of, readable_fields, writable_fields
 from clearance.forms import ProtectedFieldsFormMixin
-from clearance.limits import limits
 from clearance.permissions import is_action_name
 from clearance.policies import BasePolicy
 from clearance.protocols import User, user_of
 from clearance.querysets import visible
 from clearance.registry import registry
-from clearance.safety import SafetyRules, is_own_account, outranks, own_fields
+from clearance.safety import SafetyRules, access_fields, is_own_account, outranks, own_fields
 from clearance.writes import require_deletable, require_within_scope
 
 #: Django's own permissions, as an admin action names them, in the library's words.
 _DJANGO_PERMISSIONS = {'view': 'view', 'add': 'create', 'change': 'edit', 'delete': 'delete'}
-
-#: What a person's own access is made of, on the user model: changed on the people page only.
-_ACCESS_FIELDS = ('groups', 'user_permissions')
 
 
 class ProtectedFieldsAdminMixin:
@@ -115,19 +113,9 @@ class ProtectedFieldsAdminMixin:
         user = user_of(request)
         protected = protection_of(user).fields(self.model)
         locked = (protected & readable_fields(user, self.model)) - writable_fields(user, self.model)
-
-        if self.model is get_user_model():
-            locked |= {name for name in _ACCESS_FIELDS if _has_field(self.model, name)}
-
-            if not getattr(user, 'is_superuser', False):
-                # What they are - a superuser, their role - gives them access too.
-                locked |= {
-                    name
-                    for name in ('is_superuser', *limits().person_fields())
-                    if _has_field(self.model, name)
-                }
-
-        return locked
+        # On the user model - a proxy of it too - somebody's access: their bundles and
+        # permissions, changed on the people page; the superuser's flag and their role.
+        return locked | access_fields(user, self.model)
 
 
 class ClearanceModelAdminMixin(ProtectedFieldsAdminMixin):
@@ -156,8 +144,19 @@ class ClearanceModelAdminMixin(ProtectedFieldsAdminMixin):
     # ------------------------------------------------------------------ people
 
     def save_model(self, request: HttpRequest, obj: Model, form: Any, change: bool) -> None:
+        """
+        The row saved - on the user model, leaving somebody to manage access.
+        An edited row holds no value of a status action it may not take as it
+        now stands; a row added is asked so once its relations are saved too.
+        """
+        user = user_of(request)
+        before = stored_values(user, obj) if change else None
+
         with self._keeping_somebody_managing(request):
             super().save_model(request, obj, form, change)  # type: ignore[misc]
+
+        if before is not None and refused_values(user, obj, before):
+            raise PermissionDenied
 
     def delete_model(self, request: HttpRequest, obj: Model) -> None:
         require_deletable(user_of(request), obj)
@@ -182,15 +181,23 @@ class ClearanceModelAdminMixin(ProtectedFieldsAdminMixin):
         require_within_scope(user_of(request), 'edit' if change else 'create', form.instance)
 
     def save_formset(self, request: HttpRequest, form: Any, formset: Any, change: bool) -> None:
-        """An inline's rows: each one added or changed stays among the rows the person may."""
-        super().save_formset(request, form, formset, change)  # type: ignore[misc]
+        """
+        An inline's rows: each one added or changed stays among the rows the
+        person may - and holds only the values of status actions they may set.
+        """
         user = user_of(request)
+        before = {
+            row.pk: stored_values(user, row)
+            for row in (inline.instance for inline in getattr(formset, 'forms', ()))
+            if row.pk is not None
+        }
+        super().save_formset(request, form, formset, change)  # type: ignore[misc]
 
         for added in getattr(formset, 'new_objects', ()):
             require_within_scope(user, 'create', added)
 
         for changed, _fields in getattr(formset, 'changed_objects', ()):
-            require_within_scope(user, 'edit', changed)
+            require_within_scope(user, 'edit', changed, before=before.get(changed.pk))
 
     @contextmanager
     def _keeping_somebody_managing(self, request: HttpRequest) -> Iterator[None]:

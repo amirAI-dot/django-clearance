@@ -50,6 +50,7 @@ from django.views.generic.detail import BaseDetailView
 from django.views.generic.edit import BaseCreateView, BaseDeleteView, BaseUpdateView, DeletionMixin
 from django.views.generic.list import BaseListView
 
+from clearance.actions import stored_values
 from clearance.fields import readable_fields, writable_fields
 from clearance.forms import ProtectedFieldsFormMixin
 from clearance.policies import BasePolicy
@@ -156,10 +157,13 @@ class ScopedQuerySetMixin:
             return deleted
 
         creating = getattr(self, 'object', None) is None
+        before = self._stored(getattr(self, 'object', None))
 
         with transaction.atomic():
             response: HttpResponseBase = cast(Any, super()).form_valid(form)
-            self.require_written_within_scope(getattr(self, 'object', None), creating=creating)
+            self.require_written_within_scope(
+                getattr(self, 'object', None), creating=creating, before=before
+            )
 
         return response
 
@@ -176,17 +180,40 @@ class ScopedQuerySetMixin:
 
     def perform_update(self, serializer: Any) -> None:
         """DRF's ``UpdateModelMixin``: the row is not edited out of the rows the person reaches."""
+        before = self._stored(serializer.instance)
+
         with transaction.atomic():
             cast(Any, super()).perform_update(serializer)
-            self.require_written_within_scope(serializer.instance, creating=False)
+            self.require_written_within_scope(serializer.instance, creating=False, before=before)
 
-    def require_written_within_scope(self, obj: object, *, creating: bool) -> None:
-        """``obj`` - or each row of it, for a list saved at once - within the action's scope."""
-        given = obj if isinstance(obj, list | tuple) else [obj]
+    def require_written_within_scope(
+        self,
+        obj: object,
+        *,
+        creating: bool,
+        before: Mapping[Any, Mapping[str, Any] | None] | None = None,
+    ) -> None:
+        """
+        ``obj`` - or each row of it, for a list saved at once - within the
+        action's scope, each edited row's values asked from ``before``: what
+        ``_stored`` read of it, by its key, before the write.
+        """
         action = write_action(self, creating=creating)
+        before = before or {}
 
-        for row in [row for row in given if isinstance(row, Model)]:
-            require_within_scope(user_of(self.request), action, row)
+        for row in _rows(obj):
+            require_within_scope(user_of(self.request), action, row, before=before.get(row.pk))
+
+    def _stored(self, obj: object) -> dict[Any, dict[str, Any] | None]:
+        """What the fields a status action writes hold now, for each stored row of ``obj``."""
+        user = user_of(self.request)
+        return {row.pk: stored_values(user, row) for row in _rows(obj) if row.pk is not None}
+
+
+def _rows(obj: object) -> list[Model]:
+    """The rows of ``obj``: the row itself, or each row of a list saved at once."""
+    given = obj if isinstance(obj, list | tuple) else [obj]
+    return [row for row in given if isinstance(row, Model)]
 
 
 class PolicyRequiredMixin(AccessMixin):

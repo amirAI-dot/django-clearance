@@ -33,7 +33,7 @@ A code scope answers with one of:
 """
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
 from functools import reduce
 from operator import or_
@@ -190,6 +190,17 @@ def rows_reached(queryset: QuerySetT, user: User, action: str = 'view') -> Query
     if names is None:
         return queryset.none()
 
+    return _combine(queryset, [rows_in(queryset, name, user) for name in sorted(names)])
+
+
+def rows_in_scopes(queryset: QuerySetT, scopes: Iterable[str | None], user: User) -> QuerySetT:
+    """
+    The rows ``scopes`` give ``user`` together, whether or not they hold them -
+    a scope of ``None`` is the queryset's default, as for a grant with none.
+    """
+    default = queryset.default_scope if isinstance(queryset, ScopedQuerySet) else EVERY_ROW
+    named = (default if scope is None else scope for scope in scopes)
+    names = {name for name in named if name is not None}
     return _combine(queryset, [rows_in(queryset, name, user) for name in sorted(names)])
 
 
